@@ -9,6 +9,10 @@
         automatic width calculation, and content truncation. The function supports both pipeline
         input and custom property selection with hashtable definitions.
 
+        When the table does not fit, dates without an explicit format use the current culture's
+        short date format before column widths are recalculated. Source objects are not changed.
+        Rightmost columns are omitted when their headers cannot fit in the available width.
+
         Key features:
         - Custom column width calculation with automatic width for one column
         - Header color customization with optional underline
@@ -31,7 +35,7 @@
         Hashtable keys supported:
         - n/name/l/label: Column header name
         - e/expression: Property name or script block to calculate value
-        - Additional formatting properties (width, alignment, etc.)
+        - Additional formatting properties (width, AutoWidth, CellColor, etc.)
 
     .PARAMETER HideHeader
         When specified, suppresses the header row from the output. Useful for data-only display
@@ -161,6 +165,39 @@
             $null
         }
         $aColumnFormat = Get-ColumnFormat -SelectedObjects $aSelectedObjects -AddColumnnFormat $aColumnFormatAdditionalProperties
+        $iPreferredTableWidth = ($aColumnFormat | ForEach-Object {
+            [Math]::Max($_.Name.Length, $_.ContentMaxWidth)
+        } | Measure-Object -Sum).Sum + ($aColumnFormat.Count - 1)
+        if ($iPreferredTableWidth -gt $ContentMaxWidth) {
+            $aDateColumnNames = @($aColumnFormat | Where-Object {
+                -not $_.Format -and @($_.Values | Where-Object { $_ -is [datetime] }).Count -gt 0
+            } | ForEach-Object { $_.Name })
+            if ($aDateColumnNames.Count -gt 0) {
+                $aSelectedObjects = @($aSelectedObjects | ForEach-Object {
+                    $oDisplayObject = $_ | Select-Object -Property *
+                    foreach ($sDateColumnName in $aDateColumnNames) {
+                        if ($oDisplayObject.$sDateColumnName -is [datetime]) {
+                            $oDisplayObject.$sDateColumnName = $oDisplayObject.$sDateColumnName.ToString('d', [System.Globalization.CultureInfo]::CurrentCulture)
+                        }
+                    }
+                    $oDisplayObject
+                })
+                $aColumnFormat = Get-ColumnFormat -SelectedObjects $aSelectedObjects -AddColumnnFormat $aColumnFormatAdditionalProperties
+            }
+        }
+        $aColumnFormat = @($aColumnFormat)
+        $iMinimumTableWidth = ($aColumnFormat | ForEach-Object { $_.Name.Length } | Measure-Object -Sum).Sum + ($aColumnFormat.Count - 1)
+        $bColumnsDropped = $false
+        while ($aColumnFormat.Count -gt 0 -and $iMinimumTableWidth -gt $ContentMaxWidth) {
+            $iMinimumTableWidth -= $aColumnFormat[-1].Name.Length + 1
+            $aColumnFormat = @($aColumnFormat | Select-Object -First ($aColumnFormat.Count - 1))
+            $bColumnsDropped = $true
+        }
+        if ($aColumnFormat.Count -eq 0) { return @() }
+        if ($bColumnsDropped) {
+            $aSelectedObjects = @($aSelectedObjects | Select-Object -Property $aColumnFormat.Name)
+        }
+
         $iMaxTableWidth = 0
         $iColumnAutoWidth = 0
         $oAutoWidthColumn = $null
@@ -168,12 +205,32 @@
         foreach ($column in $aColumnFormat) {
             $hColumns[$column.Name] = $column
             if ($column.AutoWidth) {
-                $iColumnAutoWidth = $column.ContentMaxWidth
+                $iColumnAutoWidth = [Math]::Max($column.Name.Length, $column.ContentMaxWidth)
                 $oAutoWidthColumn = $column
             } else {
                 $column.Width = if ($column.Name.Length -gt $column.ContentMaxWidth) { $column.Name.Length } else { $column.ContentMaxWidth }
                 $iMaxTableWidth += $column.Width
             }
+        }
+
+        function Format-TableCell {
+            Param(
+                [Parameter(Mandatory)]$Object,
+                [Parameter(Mandatory)]$Column
+            )
+            $sPropertyName = $Column.Name
+            $sValue = if ($null -eq $Object.$sPropertyName) { '' } else { $Object.$sPropertyName.ToString() }
+            if ($sValue.Length -gt $Column.Width) {
+                $sValue = $sValue.Substring(0, $Column.Width - 1) + "…"
+            }
+            $oCellColor = if ($Column.CellColor) { & $Column.CellColor $sValue $Object }
+            if ($null -eq $oCellColor) {
+                return ("{0,$($Column.Width * $(if ($Column.Alignment -eq 'left') { -1 } else { 1 }))}" -f $sValue)
+            }
+            $sPadding = ' ' * [Math]::Max(0, $Column.Width - $sValue.Length)
+            $sColoredValue = "$([char]27)[$(Convert-ConsoleColorToInt $oCellColor)m$sValue$([char]27)[39m"
+            if ($Column.Alignment -eq 'right') { return $sPadding + $sColoredValue }
+            return $sColoredValue + $sPadding
         }
         $iMaxTableWidth += ($aColumnFormat.Count - 1)
         if (($iMaxTableWidth + $iColumnAutoWidth) -le $ContentMaxWidth) {
@@ -182,41 +239,49 @@
                 $oAutoWidthColumn.Width = $iColumnAutoWidth
             }
         } else {
-            $oAutoWidthColumn.Width = $ContentMaxWidth - $iMaxTableWidth
+            $iMinimumAutoWidth = if ($oAutoWidthColumn) { $oAutoWidthColumn.Name.Length } else { 0 }
+            $iWidthToRemove = $iMaxTableWidth + $iMinimumAutoWidth - $ContentMaxWidth
+            while ($iWidthToRemove -gt 0) {
+                $oResizableColumn = $aColumnFormat | Where-Object {
+                    -not $_.AutoWidth -and $_.Width -gt $_.Name.Length
+                } | Sort-Object Width -Descending | Select-Object -First 1
+                if (-not $oResizableColumn) {
+                    throw "The console is too narrow for the table headers. Widen it to at least $($iMaxTableWidth + $iMinimumAutoWidth) characters."
+                }
+                $oResizableColumn.Width--
+                $iMaxTableWidth--
+                $iWidthToRemove--
+            }
+            if ($oAutoWidthColumn) {
+                $oAutoWidthColumn.Width = $ContentMaxWidth - $iMaxTableWidth
+            }
         }
     
         $aResultLine = @()
         
         if (-not $HideHeader) {
             $sHeaderLine = "$([char]27)[" + (Convert-ConsoleColorToInt $HeaderColor) + "m"
-            if ($aColumnFormat -is [array]) {
-                for($i = 0; $i -lt $aColumnFormat.Name.Count; $i++) {
-                    $sPropertyName = $aColumnFormat.Name[$i]
-                    $column = $hColumns[$sPropertyName]
-                    $iAlign = if ($column.Alignment -eq "left") { -1 } else { 1 }
-                    $sHeaderLine += ("{0,$($column.width * $iAlign)}" -f $column.Name) 
-                    if ($i -lt ($aColumnFormat.Name.Count - 1)) {
-                        $sHeaderLine += " "
-                    }
-                }    
-            } else {
-                $column = $aColumnFormat
+            for ($i = 0; $i -lt $aColumnFormat.Count; $i++) {
+                $column = $aColumnFormat[$i]
                 $iAlign = if ($column.Alignment -eq "left") { -1 } else { 1 }
-                $sHeaderLine += ("{0,$($column.width * $iAlign)}" -f $column.Name) + " "
+                $sHeaderLine += ("{0,$($column.width * $iAlign)}" -f $column.Name)
+                if ($i -lt ($aColumnFormat.Count - 1)) {
+                    $sHeaderLine += " "
+                }
             }
             $sHeaderLine += "$([char]27)[0m"
             $aResultLine += $sHeaderLine
             if ($HeaderUnderline) {
                 $sUnderLine = "$([char]27)[" + (Convert-ConsoleColorToInt $HeaderColor) + "m"
-                for($i = 0; $i -lt $aColumnFormat.Name.Count; $i++) {
-                    $sPropertyName = $aColumnFormat.Name[$i]
-                    $column = $hColumns[$sPropertyName]
+                for ($i = 0; $i -lt $aColumnFormat.Count; $i++) {
+                    $column = $aColumnFormat[$i]
+                    $sPropertyName = $column.Name
                     if ($column.Alignment -eq "right") {
                         $sUnderLine += (" " * ($column.Width - $sPropertyName.Length)) + ("-" * $sPropertyName.Length)
                     } else {
                         $sUnderLine += ("-" * $sPropertyName.Length) + (" " * ($column.Width - $sPropertyName.Length))
                     }
-                    if ($i -lt ($aColumnFormat.Name.Count - 1)) {
+                    if ($i -lt ($aColumnFormat.Count - 1)) {
                         $sUnderLine += " "
                     }
                 }
@@ -230,12 +295,7 @@
                 for($i = 0; $i -lt $Object.PSObject.Properties.Name.Count; $i++) {
                     $sPropertyName = $Object.PSObject.Properties.Name[$i]
                     $column = $hColumns[$sPropertyName]
-                    $iAlign = if ($column.Alignment -eq "left") { -1 } else { 1 }
-                    $sValue = $Object.$sPropertyName
-                    if ($sValue.Length -gt $column.width) {
-                        $sValue = $sValue.SubString(0, $column.width - 1) + "…"
-                    } 
-                    $sLine += ("{0,$($column.width * $iAlign)}" -f $sValue) 
+                    $sLine += Format-TableCell -Object $Object -Column $column
                     if ($i -lt ($Object.PSObject.Properties.Name.Count - 1)) {
                         $sLine += " "
                     }
@@ -243,12 +303,7 @@
             } else {
                 $sPropertyName = $Object.PSObject.Properties.Name
                 $column = $hColumns[$sPropertyName]
-                $iAlign = if ($column.Alignment -eq "left") { -1 } else { 1 }     
-                $sValue = $Object.$sPropertyName
-                if ($sValue.Length -gt $column.width) {
-                    $sValue = $sValue.SubString(0, $column.width - 1) + "…"
-                }
-                $sLine += ("{0,$($column.width * $iAlign)}" -f $sValue) 
+                $sLine += Format-TableCell -Object $Object -Column $column
             }
             $aResultLine += $sLine
         }
