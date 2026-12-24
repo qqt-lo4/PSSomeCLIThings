@@ -20,6 +20,12 @@ function Register-CLIMenuTypeAlias {
     .PARAMETER IsAlso
         The more generic type token it also belongs to, e.g. "Computer".
 
+    .PARAMETER Module
+        Name of the module declaring the correspondence. Defaults to the module the call
+        is made from (empty when called from a plain script). Owners are tracked in
+        $Global:CLIMenuTypeAliasOwners: Unregister-CLIModule removes the correspondence
+        once no remaining module declares it.
+
     .EXAMPLE
         Register-CLIMenuTypeAlias -Type "ADComputer" -IsAlso "Computer"
 
@@ -28,9 +34,13 @@ function Register-CLIMenuTypeAlias {
 
     .NOTES
         Author  : Loïc Ade
-        Version : 1.0.0
+        Version : 1.1.0
 
         CHANGELOG:
+
+        Version 1.1.0 - 2026-12-24 - Loïc Ade
+            - Added -Module (defaults to the calling module) and owner tracking, so a
+              correspondence can be removed by Unregister-CLIModule.
 
         Version 1.0.0 - 2026-06-14 - Loïc Ade
             - Initial release. Type correspondence registry for menu resolution.
@@ -39,11 +49,19 @@ function Register-CLIMenuTypeAlias {
         [Parameter(Mandatory, Position = 0)]
         [string]$Type,
         [Parameter(Mandatory, Position = 1)]
-        [string]$IsAlso
+        [string]$IsAlso,
+        [string]$Module
     )
 
+    if (-not $PSBoundParameters.ContainsKey('Module')) {
+        # $PSCmdlet.SessionState is the caller's: its module is the one registering.
+        $Module = [string]$PSCmdlet.SessionState.Module.Name
+    }
     if ($Global:CLIMenuTypeAliases -isnot [hashtable]) {
         $Global:CLIMenuTypeAliases = @{}
+    }
+    if ($Global:CLIMenuTypeAliasOwners -isnot [hashtable]) {
+        $Global:CLIMenuTypeAliasOwners = @{}
     }
 
     $sType   = $Type.Replace(' ', '')
@@ -54,5 +72,12 @@ function Register-CLIMenuTypeAlias {
     }
     if ($sIsAlso -notin $Global:CLIMenuTypeAliases[$sType]) {
         $Global:CLIMenuTypeAliases[$sType] += $sIsAlso
+    }
+    $sKey = "$sType|$sIsAlso"
+    if (-not $Global:CLIMenuTypeAliasOwners.ContainsKey($sKey)) {
+        $Global:CLIMenuTypeAliasOwners[$sKey] = @()
+    }
+    if ($Module -notin $Global:CLIMenuTypeAliasOwners[$sKey]) {
+        $Global:CLIMenuTypeAliasOwners[$sKey] += $Module
     }
 }

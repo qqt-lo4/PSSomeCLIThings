@@ -114,6 +114,7 @@ Both the per-object menu and the displayed property list can be assembled from d
 | `Register-CLIObjectProperty` / `Get-CLIObjectPropertyList` | Register a property (Type, Name, Header, Expression, Function, Filter, After/Before/Order, HideIfEmpty, Options; or `-Hide`) / build the ordered property descriptors for an object+view. |
 | `Register-CLIMenuTypeAlias` / `Resolve-CLIMenuType` | Declare that a concrete type *is also* a generic token (e.g. `ADComputer` → `Computer`) / resolve an object's ordered type tokens (specific → generic → `*`). |
 | `Clear-CLIMenuRegistry` / `Clear-CLIPropertyRegistry` | Reset a registry (reload-safe; registration also auto-initialises and replaces same `(Type, Name)` in place). |
+| `Unregister-CLIModule` | Remove every button, property and type alias a module registered (each registration records its calling module), restoring the entries it had replaced. Call before `Remove-Module` to unload a module's UI at runtime. |
 
 Shared rules: entries are keyed by **type token** then a **unique, stable `Name`** (e.g. `ADUser.LogonInfo.PasswordExpired`) — the Name is the override/hide/anchor key and a future i18n key, never the displayed label. `Function` scopes the entry to a view (`""` = base, `"<view>"`, or `"*"` = all). `Filter` is a per-object predicate (a filter that throws hides the entry). Entries resolve from the most specific type token to the most generic, then by declaration order.
 

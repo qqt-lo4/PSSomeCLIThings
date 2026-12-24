@@ -58,6 +58,14 @@ function Register-CLIMenuButton {
     .PARAMETER Underline
         Optional underline position passed through to New-CLIDialogButton.
 
+    .PARAMETER Module
+        Name of the module that owns the button. Defaults to the module the call is
+        made from (empty when called from a plain script). Used by Unregister-CLIModule
+        to remove every button a module contributed.
+        When a button replaces one registered under the same (Type, Name) by another
+        module, the previous one is kept aside and comes back when the replacing
+        module is unregistered.
+
     .EXAMPLE
         Register-CLIMenuButton -Type ADComputer -MenuRow "SCCM" -Name "ADComputer.SCCM.RemoteControl" `
             -Text "Run SCCM &Remote Control" -Object { Invoke-SCCMRemoteControl_GUI $args[0] }
@@ -69,9 +77,16 @@ function Register-CLIMenuButton {
 
     .NOTES
         Author  : Loïc Ade
-        Version : 1.0.0
+        Version : 1.1.0
 
         CHANGELOG:
+
+        Version 1.1.0 - 2026-12-24 - Loïc Ade
+            - Added -Module (defaults to the calling module) so a module's buttons can
+              be removed by Unregister-CLIModule.
+            - A button replaced by another module is kept in
+              $Global:CLIMenuRegistryShadow and restored when that module is
+              unregistered.
 
         Version 1.0.0 - 2026-06-14 - Loïc Ade
             - Initial release. Declarative menu button registry for the object dialog
@@ -93,11 +108,19 @@ function Register-CLIMenuButton {
         [scriptblock]$Filter,
         [int]$Order = 100,
         [string]$Keyboard,
-        [int]$Underline
+        [int]$Underline,
+        [string]$Module
     )
 
+    if (-not $PSBoundParameters.ContainsKey('Module')) {
+        # $PSCmdlet.SessionState is the caller's: its module is the one registering.
+        $Module = [string]$PSCmdlet.SessionState.Module.Name
+    }
     if ($Global:CLIMenuRegistry -isnot [hashtable]) {
         $Global:CLIMenuRegistry = @{}
+    }
+    if ($Global:CLIMenuRegistryShadow -isnot [hashtable]) {
+        $Global:CLIMenuRegistryShadow = @{}
     }
 
     $sType = $Type.Replace(' ', '')
@@ -117,10 +140,22 @@ function Register-CLIMenuButton {
         Filter     = $Filter
         Order      = $Order
         ButtonArgs = $hButtonArgs
+        Module     = $Module
     }
 
     if (-not $Global:CLIMenuRegistry.ContainsKey($sType)) {
         $Global:CLIMenuRegistry[$sType] = [ordered]@{}
+    }
+    # A button of another module is being replaced: keep it aside to restore it later.
+    $oPrevious = $Global:CLIMenuRegistry[$sType][$Name]
+    if ($oPrevious -and ($oPrevious.Module -ne $Module)) {
+        if (-not $Global:CLIMenuRegistryShadow.ContainsKey($sType)) {
+            $Global:CLIMenuRegistryShadow[$sType] = @{}
+        }
+        if (-not $Global:CLIMenuRegistryShadow[$sType].ContainsKey($Name)) {
+            $Global:CLIMenuRegistryShadow[$sType][$Name] = New-Object System.Collections.ArrayList
+        }
+        [void]$Global:CLIMenuRegistryShadow[$sType][$Name].Add($oPrevious)
     }
     # Same (Type, Name) replaces in place (ordered dictionary keeps the position).
     $Global:CLIMenuRegistry[$sType][$Name] = $oDescriptor

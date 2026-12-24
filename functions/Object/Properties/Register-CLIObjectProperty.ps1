@@ -82,6 +82,14 @@ function Register-CLIObjectProperty {
         Expression are not required in this mode. Equivalent to the legacy convention of a
         Get-<Type>-<Func>_ObjectProperties function that returns $null.
 
+    .PARAMETER Module
+        Name of the module that owns the property (all modes). Defaults to the module the
+        call is made from (empty when called from a plain script). Used by
+        Unregister-CLIModule to remove every property a module contributed.
+        When an entry replaces one registered under the same (Type, Name) by another
+        module (override or -Hide), the previous one is kept aside and comes back when
+        the replacing module is unregistered.
+
     .EXAMPLE
         Register-CLIObjectProperty -Type ADUser -Name "ADUser.Department" `
             -Header "Department" -Expression { $_.department }
@@ -103,9 +111,16 @@ function Register-CLIObjectProperty {
 
     .NOTES
         Author  : Loïc Ade
-        Version : 1.0.0
+        Version : 1.1.0
 
         CHANGELOG:
+
+        Version 1.1.0 - 2026-12-24 - Loïc Ade
+            - Added -Module (defaults to the calling module) so a module's properties
+              can be removed by Unregister-CLIModule.
+            - An entry replaced by another module is kept in
+              $Global:CLIPropertyRegistryShadow and restored when that module is
+              unregistered.
 
         Version 1.0.0 - 2026-06-17 - Loïc Ade
             - Initial release. Declarative property registry for the object dialog engine,
@@ -143,11 +158,19 @@ function Register-CLIObjectProperty {
         [Parameter(Mandatory, ParameterSetName = "Hide")]
         [switch]$Hide,
         [Parameter(Mandatory, ParameterSetName = "Empty")]
-        [switch]$Empty
+        [switch]$Empty,
+        [string]$Module
     )
 
+    if (-not $PSBoundParameters.ContainsKey('Module')) {
+        # $PSCmdlet.SessionState is the caller's: its module is the one registering.
+        $Module = [string]$PSCmdlet.SessionState.Module.Name
+    }
     if ($Global:CLIPropertyRegistry -isnot [hashtable]) {
         $Global:CLIPropertyRegistry = @{}
+    }
+    if ($Global:CLIPropertyRegistryShadow -isnot [hashtable]) {
+        $Global:CLIPropertyRegistryShadow = @{}
     }
 
     $sType = $Type.Replace(' ', '')
@@ -190,6 +213,18 @@ function Register-CLIObjectProperty {
 
     if (-not $Global:CLIPropertyRegistry.ContainsKey($sType)) {
         $Global:CLIPropertyRegistry[$sType] = [ordered]@{}
+    }
+    $oDescriptor.Module = $Module
+    # An entry of another module is being replaced: keep it aside to restore it later.
+    $oPrevious = $Global:CLIPropertyRegistry[$sType][$Name]
+    if ($oPrevious -and ($oPrevious.Module -ne $Module)) {
+        if (-not $Global:CLIPropertyRegistryShadow.ContainsKey($sType)) {
+            $Global:CLIPropertyRegistryShadow[$sType] = @{}
+        }
+        if (-not $Global:CLIPropertyRegistryShadow[$sType].ContainsKey($Name)) {
+            $Global:CLIPropertyRegistryShadow[$sType][$Name] = New-Object System.Collections.ArrayList
+        }
+        [void]$Global:CLIPropertyRegistryShadow[$sType][$Name].Add($oPrevious)
     }
     # Same (Type, Name) replaces in place (ordered dictionary keeps the position).
     $Global:CLIPropertyRegistry[$sType][$Name] = $oDescriptor

@@ -18,14 +18,18 @@ function Clear-CLIPropertyRegistry {
 
     .NOTES
         Author  : Loïc Ade
-        Version : 1.0.0
+        Version : 1.1.0
 
         CHANGELOG:
+
+        Version 1.1.0 - 2026-12-24 - Loïc Ade
+            - Also resets the replaced-entry store ($Global:CLIPropertyRegistryShadow).
 
         Version 1.0.0 - 2026-06-17 - Loïc Ade
             - Initial release. Companion of the menu registry's Clear-CLIMenuRegistry,
               for the object-property registry.
     #>
     Param()
-    $Global:CLIPropertyRegistry = @{}
+    $Global:CLIPropertyRegistry       = @{}
+    $Global:CLIPropertyRegistryShadow = @{}
 }
